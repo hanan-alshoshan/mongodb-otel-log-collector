@@ -1,0 +1,15 @@
+---
+opentelemetry_version: '0.117.0'
+opentelemetry_storage_directory: '/var/lib/storage/otc'
+
+opentelemetry_files:
+  - /data/logs/mongodb.log
+  - /data/logs/mongos.log
+
+opentelemetry_endpoint_logs: 'https://your-logs-endpoint.example.com'
+opentelemetry_endpoint_metrics: 'https://your-metrics-endpoint.example.com'
+opentelemetry_tenant_id: 'example-tenant'
+opentelemetry_auth_token: 'CHANGE_ME'
+
+mongodb_cluster_name: 'example-cluster'
+node_name: '{{ inventory_hostname }}'

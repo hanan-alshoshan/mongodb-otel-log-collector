@@ -1,0 +1,280 @@
+---
+- name: Create otel group
+  ansible.builtin.group:
+    name: '{{ otel_group }}'
+    system: true
+  become: true
+
+- name: Create otel user with otel primary group
+  ansible.builtin.user:
+    name: '{{ otel_user }}'
+    group: '{{ otel_group }}'
+    system: true
+  become: true
+
+- name: Create ACLs for otel user on MongoDB logs directory
+  ansible.posix.acl:
+    path: '/data/logs'
+    entity: '{{ otel_user }}'
+    etype: 'user'
+    permissions: 'r'
+    default: true
+    state: 'present'
+    recursive: true
+  become: true
+
+- name: Create ACL for otel user on syslog
+  ansible.posix.acl:
+    path: '/var/log/syslog'
+    entity: '{{ otel_user }}'
+    etype: 'user'
+    permissions: 'r'
+    state: 'present'
+  become: true
+  ignore_errors: true
+
+- name: Create ACL for otel user on kern.log
+  ansible.posix.acl:
+    path: '/var/log/kern.log'
+    entity: '{{ otel_user }}'
+    etype: 'user'
+    permissions: 'r'
+    state: 'present'
+  become: true
+  ignore_errors: true
+
+- name: Create ACL for otel user on dmesg
+  ansible.posix.acl:
+    path: '/var/log/dmesg'
+    entity: '{{ otel_user }}'
+    etype: 'user'
+    permissions: 'r'
+    state: 'present'
+  become: true
+  ignore_errors: true
+
+- name: Create ACL for otel user on automation agent log
+  ansible.posix.acl:
+    path: '/var/log/mongodb-mms-automation/automation-agent.log'
+    entity: '{{ otel_user }}'
+    etype: 'user'
+    permissions: 'r'
+    state: 'present'
+  become: true
+  ignore_errors: true
+
+- name: Ensure file_storage directory
+  ansible.builtin.file:
+    state: 'directory'
+    path: '{{ opentelemetry_storage_directory }}'
+    owner: '{{ otel_user }}'
+    group: '{{ otel_group }}'
+    mode: '0755'
+  become: true
+
+- name: Install OpenTelemetry Collector role
+  ansible.builtin.include_role:
+    name: 'grafana.grafana.opentelemetry_collector'
+  vars:
+    otel_collector_version: '{{ opentelemetry_version }}'
+
+    otel_collector_extensions:
+      file_storage:
+        directory: '{{ opentelemetry_storage_directory }}'
+        create_directory: true
+        timeout: '10s'
+        compaction:
+          directory: '{{ opentelemetry_storage_directory }}'
+          on_rebound: true
+
+    otel_collector_receivers:
+      filelog_mongodb:
+        include: '{{ opentelemetry_files }}'
+        storage: file_storage
+        operators:
+          - type: 'regex_parser'
+            parse_from: 'body'
+            parse_to: 'attributes'
+            regex: '^(?<timestamp>\w+\s+\d+\s+\d{2}:\d{2}:\d{2})\s+(?<host>\S+)\s+(?<process>[^:]+):\s*(?<json_body>\{.*\})$'
+            on_error: 'drop'
+          - type: 'json_parser'
+            parse_from: 'attributes'
+            from_attribute: 'json_body'
+            parse_to: 'attributes'
+            on_error: 'ignore'
+
+      filelog_syslog:
+        include:
+          - /var/log/syslog
+        storage: file_storage
+        operators:
+          - type: 'regex_parser'
+            parse_from: 'body'
+            parse_to: 'attributes'
+            regex: '^(?<timestamp>\w+\s+\d+\s+\d{2}:\d{2}:\d{2})\s+(?<host>\S+)\s+(?<process>[^:]+):\s*(?<message>.*)$'
+            on_error: 'ignore'
+          - type: 'regex_parser'
+            parse_from: 'attributes'
+            from_attribute: 'message'
+            parse_to: 'attributes'
+            regex: '^(?<msg_no_json>.*?)(?:\s*(?<json_payload>\{.*\})\s*)?$'
+            on_error: 'ignore'
+          - type: 'move'
+            from: 'attributes.msg_no_json'
+            to: 'body'
+            delim: ''
+            on_error: 'ignore'
+          - type: 'json_parser'
+            parse_from: 'attributes'
+            from_attribute: 'json_payload'
+            parse_to: 'attributes'
+            on_error: 'ignore'
+
+      filelog_automation_agent:
+        include:
+          - /var/log/mongodb-mms-automation/automation-agent.log
+        storage: file_storage
+        operators:
+          - type: 'regex_parser'
+            parse_from: 'body'
+            parse_to: 'attributes'
+            regex: '^\[(?<timestamp_iso>[^\]]+)\]\s+(?<msg_text>.*)$'
+            on_error: 'ignore'
+          - type: 'regex_parser'
+            parse_from: 'attributes'
+            from_attribute: 'timestamp_iso'
+            parse_to: 'attributes'
+            regex: '^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})T(?<hour>\d{2}):(?<min>\d{2}):(?<sec>\d{2})'
+            on_error: 'ignore'
+          - type: 'move'
+            from: 'attributes.msg_text'
+            to: 'body'
+            delim: ''
+            on_error: 'ignore'
+
+      filelog_kernlog:
+        include:
+          - /var/log/kern.log*
+        storage: file_storage
+        operators:
+          - type: 'regex_parser'
+            parse_from: 'body'
+            parse_to: 'attributes'
+            regex: '^(?<timestamp>\w+\s+\d+\s+\d{2}:\d{2}:\d{2})\s+(?<host>\S+)\s+(?<process>[^:]+):\s*\[(?<uptime_seconds>[\d\.]+)\]\s*(?<message>.*)$'
+            on_error: 'ignore'
+          - type: 'move'
+            from: 'attributes.message'
+            to: 'body'
+            delim: ''
+            on_error: 'ignore'
+
+      filelog_dmesg:
+        include:
+          - /var/log/dmesg
+        storage: file_storage
+        operators:
+          - type: 'regex_parser'
+            parse_from: 'body'
+            parse_to: 'attributes'
+            regex: '^\[\s*(?<uptime_seconds>[\d\.]+)\s*\]\s*(?:(?<subsystem>[^:]+):\s*)?(?<message>.*)$'
+            on_error: 'ignore'
+          - type: 'move'
+            from: 'attributes.message'
+            to: 'body'
+            delim: ''
+            on_error: 'ignore'
+
+      hostmetrics:
+        collection_interval: '60s'
+        scrapers:
+          filesystem:
+            include_mount_points:
+              mount_points: ['/']
+              match_type: 'strict'
+            metrics:
+              system.filesystem.utilization:
+                enabled: true
+
+    otel_collector_processors:
+      batch:
+        send_batch_size: 1000
+        timeout: '5s'
+
+      resource:
+        attributes:
+          - action: 'upsert'
+            key: 'service.name'
+            value: '{{ "mongo-" + mongodb_cluster_name }}'
+          - action: 'upsert'
+            key: 'service.instance.id'
+            value: '{{ node_name }}'
+          - action: 'upsert'
+            from_attribute: 'host'
+            key: 'host.name'
+          - action: 'upsert'
+            from_attribute: 'process'
+            key: 'process.name'
+
+      transform:
+        error_mode: 'ignore'
+        log_statements:
+          - context: 'log'
+            statements:
+              - 'set(_raw_json, attributes["json_body"] ?? "")'
+              - 'set(_use_raw_json, _raw_json != "")'
+              - 'set(attributes["host.name"], attributes["host.name"] ?? attributes["host"] ?? resource.attributes["host.name"] ?? "")'
+              - 'set(_is_aa, attributes["timestamp_iso"] != null)'
+              - 'set(_m, attributes["month"] ?? "")'
+              - 'set(_monthName, _m == "01" ? "Jan" : _m == "02" ? "Feb" : _m == "03" ? "Mar" : _m == "04" ? "Apr" : _m == "05" ? "May" : _m == "06" ? "Jun" : _m == "07" ? "Jul" : _m == "08" ? "Aug" : _m == "09" ? "Sep" : _m == "10" ? "Oct" : _m == "11" ? "Nov" : _m == "12" ? "Dec" : "")'
+              - 'set(_aa_prefix, _monthName != "" ? (_monthName + " " + (attributes["day"] ?? "") + " " + (attributes["hour"] ?? "") + ":" + (attributes["min"] ?? "") + ":" + (attributes["sec"] ?? "")) : "")'
+              - 'set(_aa_host, attributes["host.name"] ?? "")'
+              - 'set(_aa_msg, body ?? "")'
+              - 'set(_aa_line, (_aa_prefix != "" ? (_aa_prefix + " " + (_aa_host != "" ? _aa_host + " " : "") + "automation-agent: " + _aa_msg) : ("automation-agent: " + _aa_msg)))'
+              - 'set(_sys_ts, attributes["timestamp"] ?? "")'
+              - 'set(_sys_host, attributes["host.name"] ?? "")'
+              - 'set(_sys_proc, attributes["process"] ?? attributes["subsystem"] ?? "")'
+              - 'set(_sys_line, (_sys_ts != "" ? (_sys_ts + " " + _sys_host + " " + _sys_proc + ": " + (body ?? "")) : (_sys_host + " " + _sys_proc + ": " + (body ?? ""))))'
+              - 'set(_d_uptime, attributes["uptime_seconds"] ?? "")'
+              - 'set(_d_sub, attributes["subsystem"] ?? "")'
+              - 'set(_d_line, (_d_sub != "" ? (_d_sub + " [" + _d_uptime + "]: " + (body ?? "")) : (body ?? "")))'
+              - 'set(body, _use_raw_json ? ((attributes["timestamp"] ?? "") + " " + (attributes["host.name"] ?? "") + " " + (attributes["process"] ?? "") + ": " + _raw_json) : (_is_aa ? _aa_line : (attributes["uptime_seconds"] != null ? _d_line : _sys_line)))'
+              - 'set(attributes["formatted_for_grafana"], "true")'
+
+    otel_collector_exporters:
+      otlphttp/logs:
+        endpoint: '{{ opentelemetry_endpoint_logs }}'
+        headers:
+          Authorization: 'Basic {{ opentelemetry_auth_token }}'
+          X-Tenant-Id: '{{ opentelemetry_tenant_id }}'
+
+      otlphttp/metrics:
+        endpoint: '{{ opentelemetry_endpoint_metrics }}'
+        headers:
+          Authorization: 'Basic {{ opentelemetry_auth_token }}'
+          X-Tenant-Id: '{{ opentelemetry_tenant_id }}'
+
+    otel_collector_service:
+      extensions: [file_storage]
+      pipelines:
+        logs:
+          receivers:
+            - filelog_mongodb
+            - filelog_syslog
+            - filelog_automation_agent
+            - filelog_kernlog
+            - filelog_dmesg
+          processors:
+            - resource
+            - transform
+            - batch
+          exporters:
+            - otlphttp/logs
+
+        metrics:
+          receivers:
+            - hostmetrics
+          processors:
+            - resource
+            - batch
+          exporters:
+            - otlphttp/metrics

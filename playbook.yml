@@ -1,0 +1,7 @@
+---
+- name: Install MongoDB OpenTelemetry Collector
+  hosts: mongodb
+  become: true
+
+  roles:
+    - mongodb_otel
